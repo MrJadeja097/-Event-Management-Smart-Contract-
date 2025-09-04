@@ -49,26 +49,14 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
     error EventManager__CanNotCancelBooking(uint256 eventId);
     error EventManager__RefundTransferFailed(address to, uint256 eventId);
     error EventManager__StartTimeShouldBeAfter24Hours();
+    error EventManager__AlreadyCancelled(uint256 evnetId);
+    error EventManager__WithdrawFailed(address owner, uint256 amount);
 
-    //////////////////////////////////////
+    ///////////////////////`///////////////
     /////                            /////
     /////      Type Declarations     /////
     /////                            /////
     //////////////////////////////////////
-    // struct Event {
-    //     string name;
-    //     string description;
-    //     uint256 startTime;
-    //     uint256 duration; // indicates how many time the event will take after it running to end.
-    //     string folderUri;
-    //     uint256 maxParticipation;
-    //     uint256 totalParticipation;
-    //     uint256 normalParticipationFee;
-    //     uint256 vipParticipationFee;
-    //     EventCategories category;
-    //     EventStates state;
-    // }
-
     struct Event {
         string name;
         string description;
@@ -77,9 +65,9 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         uint256 startTime;
         uint256 duration;
 
-        mapping (ParticipationType => uint256 maxParticipation) maxParticipation;
-        mapping (ParticipationType => uint256 participationFee) participationFee;
-//        mapping (ParticipationType => uint256) totalParticipation;
+        mapping(ParticipationType => uint256 maxParticipation) maxParticipation;
+        mapping(ParticipationType => uint256 participationFee) participationFee;
+        mapping(ParticipationType => uint256) totalParticipation;
 
         EventCategories category;
         EventStates state;
@@ -128,13 +116,10 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
     mapping(uint256 evntId => Event) private events;
     uint256 private eventCounter = 1;
 
-    mapping(address user => mapping(uint256 eventId => ParticipationType participationType)) private ticketType;
-    mapping(uint256 eventId => mapping(ParticipationType participationType => uint256 total)) private totalSold;
+    mapping(address user => mapping(uint256 eventId => ParticipationType participationType)) private boughtTicketType;
+    // mapping(uint256 eventId => mapping(ParticipationType participationType => uint256 total)) private totalSold;
     mapping(uint256 eventId => address[] participants) private participants;
-
-    // mapping(address normalParticipant => mapping(uint256 evnetId => bool hasParticipated)) private normalParticipation;
-    // mapping(address vipParticipant => mapping(uint256 evnetId => bool hasParticipated)) private vipParticipation;
-
+    mapping(address user => mapping(uint256 eventId => bool everParticipated)) private hasEverParticipated;
 
     ////////////////////////////////////
     /////                          /////
@@ -170,16 +155,17 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         _;
     }
 
-//     modifier checkAvailableSeats(uint256 eventId, uint256 participationType) {
-//         if (events[eventId].maxSilver < totalSold[ParticipationType(participationType)] {
-//             _;
-//         } else {
-//             revert EventManager__ReachedMaxParticipation(eventId, events[eventId].totalParticipation, events[eventId].maxParticipation);
-//         }
-//     }
+    modifier checkAvailableSeats(uint256 eventId, uint256 participationChoice) {
+        require(participationChoice > 0 && participationChoice < 4, "No such Participation choice available.");
+        if (events[eventId].totalParticipation[ParticipationType(participationChoice)] < events[eventId].maxParticipation[ParticipationType(participationChoice)]) {
+            _;
+        } else {
+            revert EventManager__ReachedMaxParticipation(eventId, events[eventId].totalParticipation[ParticipationType(participationChoice)], events[eventId].maxParticipation[ParticipationType(participationChoice)]);
+        }
+    }
 
-    modifier notEnded(uint256 eventId) {
-        if (events[eventId].state != EventStates(5)) {
+    modifier notEndedOrCancelled(uint256 eventId) {
+        if (events[eventId].state != EventStates(5) && events[eventId].state != EventStates(4)) {
             _;
         } else {
             revert EventManager__EventEnded(eventId);
@@ -208,7 +194,7 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         }
     }
 
-    function addEvent(string memory _name, string memory _desc, string memory _folderUri, uint _startAfterTime, uint256 _duration, uint256 _category, uint256 _maxSilver, uint256 _maxGold, uint256 _maxPlatinum, uint256 _silverFee, uint256 _goldFee, uint256 _platinumFee ) onlyAuthorized(msg.sender) external {
+    function addEvent(string memory _name, string memory _desc, string memory _folderUri, uint _startAfterTime, uint256 _duration, uint256 _category, uint256 _maxSilver, uint256 _maxGold, uint256 _maxPlatinum, uint256 _silverFee, uint256 _goldFee, uint256 _platinumFee) onlyAuthorized(msg.sender) external {
 
         if ((block.timestamp + (_startAfterTime * 1 hours)) < (block.timestamp + 24  hours)) {revert EventManager__StartTimeShouldBeAfter24Hours();}
 
@@ -219,17 +205,14 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         newEvent.startTime = block.timestamp + (_startAfterTime * 1 hours);
         newEvent.folderUri = _folderUri;
 
+        newEvent.maxParticipation[ParticipationType(0)] = 0;
         newEvent.maxParticipation[ParticipationType(1)] = _maxSilver;
-        newEvent.maxParticipation[ParticipationType(2)]= _maxGold;
-        newEvent.maxParticipation[ParticipationType(3)]= _maxPlatinum;
+        newEvent.maxParticipation[ParticipationType(2)] = _maxGold;
+        newEvent.maxParticipation[ParticipationType(3)] = _maxPlatinum;
 
-//        newEvent.totalParticipation[ParticipationType(1)] = 0;
-//        newEvent.totalParticipation[ParticipationType(2)] = 0;
-//        newEvent.totalParticipation[ParticipationType(3)] = 0;
-
-        newEvent.participationFee[ParticipationType(1)] = _silverFee;
-        newEvent.participationFee[ParticipationType(2)] = _goldFee;
-        newEvent.participationFee[ParticipationType(3)] = _platinumFee;
+        newEvent.participationFee[ParticipationType(1)] = _silverFee * 1 ether;
+        newEvent.participationFee[ParticipationType(2)] = _goldFee * 1 ether;
+        newEvent.participationFee[ParticipationType(3)] = _platinumFee * 1 ether;
 
         newEvent.category = EventCategories(_category);
         newEvent.state = EventStates(1);
@@ -237,7 +220,7 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         eventCounter++;
     }
 
-    function startEvent(uint256 id) external onlyAuthorized(msg.sender) notEnded(id) {
+    function startEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
         if (events[id].state == EventStates(3)) {
             revert EventManager__EventAlreadyStarted(id);
         }
@@ -247,17 +230,38 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         events[id].state = EventStates(3);
     }
 
-    function endEvent(uint256 id) external onlyAuthorized(msg.sender) notEnded(id) {
+    function endEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
         events[id].state = EventStates(5);
     }
 
-    function holdEvent(uint256 id) external onlyAuthorized(msg.sender) notEnded(id) {
+    function holdEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
         events[id].state = EventStates(2);
     }
 
-    function resumeEvent(uint256 id) external onlyAuthorized(msg.sender) notEnded(id) {
+    function resumeEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
         if (events[id].state != EventStates(2)) {
             events[id].state = EventStates(3);
+        }
+    }
+
+    function cancelEvent(uint256 eventId) external onlyAuthorized(msg.sender) notEndedOrCancelled(eventId) {
+        for (uint256 i = 0; i < participants[eventId].length; i++) {
+            if (uint256(boughtTicketType[participants[eventId][i]][eventId]) > 0) {
+                (bool success,) = payable(participants[eventId][i]).call{value: (events[eventId].participationFee[boughtTicketType[participants[eventId][i]][eventId]] * 99 / 100)}("");
+                if (!success) {
+                    revert EventManager__RefundTransferFailed(msg.sender, eventId);
+                }
+                events[eventId].totalParticipation[boughtTicketType[participants[eventId][i]][eventId]]--;
+                boughtTicketType[participants[eventId][i]][eventId] = ParticipationType.NotParticipated;
+            }
+        }
+        events[eventId].state = EventStates.CANCELLED;
+    }
+
+    function withdrawAmount() onlyOwner external {
+        (bool success,) = payable(msg.sender).call{value: address(this).balance}("");
+        if (!success) {
+            revert EventManager__WithdrawFailed(msg.sender, address(this).balance);
         }
     }
 
@@ -266,57 +270,54 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
     /////      External Funcs      /////
     /////                          /////
     ////////////////////////////////////
-     function buyTicket(uint256 _eventId, uint256 participationChoice) payable external openBookings(_eventId) /* checkAvailableSeats(_eventId) */ {
-         require(participationChoice > 0, "Participation choice should be greater than 0.");
-         if ( ticketType[msg.sender][_eventId] == ParticipationType.Silver || ticketType[msg.sender][_eventId] == ParticipationType.Gold || ticketType[msg.sender][_eventId] == ParticipationType.Platinum){revert EventManager__AlreadyParticipated(msg.sender, _eventId);}
-         uint256 _price = events[_eventId].participationFee[ParticipationType(participationChoice)];
-         if (msg.value == _price) {
-             revert EventManager__InsufficientAmount(_price, msg.value);
-         }
+    function buyTicket(uint256 _eventId, uint256 participationChoice) payable external checkAvailableSeats(_eventId, participationChoice) openBookings(_eventId) notEndedOrCancelled(_eventId) {
+        if (boughtTicketType[msg.sender][_eventId] == ParticipationType.Silver || boughtTicketType[msg.sender][_eventId] == ParticipationType.Gold || boughtTicketType[msg.sender][_eventId] == ParticipationType.Platinum) {revert EventManager__AlreadyParticipated(msg.sender, _eventId);}
+        uint256 _price = events[_eventId].participationFee[ParticipationType(participationChoice)];
+        if (msg.value != _price) {
+            revert EventManager__InsufficientAmount(_price, msg.value);
+        }
 
-         ticketType[msg.sender][_eventId] = ParticipationType(participationChoice);
+        boughtTicketType[msg.sender][_eventId] = ParticipationType(participationChoice);
 
-         participants[_eventId].push(msg.sender);
-         totalSold[_eventId][ParticipationType(participationChoice)]++;
-     }
+        if (!hasEverParticipated[msg.sender][_eventId]) {
+            hasEverParticipated[msg.sender][_eventId] = true;
+            participants[_eventId].push(msg.sender);
+        }
+        //  totalSold[_eventId][ParticipationType(participationChoice)]++;
+        events[_eventId].totalParticipation[ParticipationType(participationChoice)]++;
+    }
 
-    // function cancelBooking(uint256 eventId) external payable {
-    //     uint256 timeLeft = absDiff(events[eventId].startTime, block.timestamp);
-    //     if (timeLeft > events[eventId].startTime) {
-    //         revert EventManager__EventAlreadyStarted(eventId);
-    //     }
-    //     if (normalParticipation[msg.sender][eventId] || vipParticipation[msg.sender][eventId]) {
-    //         if (timeLeft < 24 hours) {
-    //             revert EventManager__CanNotCancelBooking(eventId);
-    //         }
+    function cancelBooking(uint256 eventId) notEndedOrCancelled(eventId) external payable {
+        uint256 timeLeft = absDiff(events[eventId].startTime, block.timestamp);
+        if (timeLeft > events[eventId].startTime) {
+            revert EventManager__EventAlreadyStarted(eventId);
+        }
+        if (uint256(boughtTicketType[msg.sender][eventId]) > 0) {
+            if (timeLeft < 24 hours) {
+                revert EventManager__CanNotCancelBooking(eventId);
+            }
 
-    //         address payable participant = payable(msg.sender);
-    //         uint256 refundAmount;
+            address payable participant = payable(msg.sender);
+            ParticipationType haveParticipated = boughtTicketType[participant][eventId];
+            uint256 refundAmount = events[eventId].participationFee[haveParticipated];
 
-    //         if (vipParticipation[participant][eventId]) {
-    //             vipParticipation[participant][eventId] = false;
-    //             refundAmount = events[eventId].vipParticipationFee;
-    //         } else {
-    //             normalParticipation[participant][eventId] = false;
-    //             refundAmount = events[eventId].normalParticipationFee;
-    //         }
+            if (timeLeft > 48 hours) {
+                refundAmount = (refundAmount * 90) / 100;
+            } else if (timeLeft > 24 hours && timeLeft < 48 hours) {
+                refundAmount = (refundAmount * 50) / 100;
+            }
 
-    //         if (timeLeft > 48 hours) {
-    //             refundAmount = (refundAmount * 90) / 100;
-    //         } else if (timeLeft > 24 hours && timeLeft < 48 hours) {
-    //             refundAmount = (refundAmount * 50) / 100;
-    //         }
+            (bool success,) = participant.call{value: refundAmount}("");
+            if (!success) {
+                revert EventManager__RefundTransferFailed(participant, eventId);
+            }
 
-    //         (bool success,) = participant.call{value: refundAmount}("");
-    //         if (!success) {
-    //             revert EventManager__RefundTransferFailed(participant, eventId);
-    //         }
-
-    //         events[eventId].totalParticipation--;
-    //     } else {
-    //         revert EventManager__NotParticipated(msg.sender, eventId);
-    //     }
-    // }
+            boughtTicketType[participant][eventId] = ParticipationType(0);
+            events[eventId].totalParticipation[haveParticipated]--;
+        } else {
+            revert EventManager__NotParticipated(msg.sender, eventId);
+        }
+    }
 
     ////////////////////////////////////
     /////                          /////
@@ -331,6 +332,10 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         }
     }
 
+    function _msgSender() internal view virtual returns (address) {
+        return msg.sender;
+    }
+
     ////////////////////////////////////
     /////                          /////
     /////      Getter Funcs        /////
@@ -340,43 +345,19 @@ contract EventManager /* is ERC1155, ERC1155Burnable */ {
         return members[_member];
     }
 
-    // function getEvent(uint256 id) external view returns (Event memory){
-    //     return events[id];
-    // }
-
-    function _msgSender() internal view virtual returns (address) {
-        return msg.sender;
+    function seeBoughtTicketType(uint256 eventId) external view returns (string memory){
+        if (boughtTicketType[msg.sender][eventId] == ParticipationType.Silver) return "Silver";
+        else if (boughtTicketType[msg.sender][eventId] == ParticipationType.Gold) return "Gold";
+        else if (boughtTicketType[msg.sender][eventId] == ParticipationType.Platinum) return "Platinum";
+        else return "Not Participated Yet";
     }
-
-    // function seeParticipation(uint256 eventId) external view returns (string memory) {
-    //     if (vipParticipation[msg.sender][eventId]) {
-    //         return "VIP";
-    //     } else if (normalParticipation[msg.sender][eventId]) {
-    //         return "Normal";
-    //     } else {
-    //         return "Not Participated yet";
-    //     }
-    // }
-
-    function seeTicketTypes(uint256 eventId) external view returns (ParticipationType){
-        return ticketType[msg.sender][eventId];
-    }
-
-    function addTicketType(uint256 eventId, uint256 participationType) external {
-        ticketType[msg.sender][eventId] = ParticipationType(participationType);
-    }
-
 
     function getParticipants(uint256 eventId) external view returns (address[] memory) {
         return participants[eventId];
     }
 
-
-    // function soldticket(uint256 eventId, uint256 ticketType) external {
-    //     totalSold[eventId][ParticipationType(ticketType)]++;
-    // }
-
     function seeSold(uint256 eventId, uint256 participationType) external view returns (uint256)  {
-        return totalSold[eventId][ParticipationType(participationType)];
+        // return totalSold[eventId][ParticipationType(participationType)];
+        return events[eventId].totalParticipation[ParticipationType(participationType)];
     }
 }
