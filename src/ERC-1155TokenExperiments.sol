@@ -11,7 +11,7 @@ contract MyToken is ERC1155, Ownable, ERC1155Pausable, ERC1155Burnable {
     error ERC1155ZeroAmount();
 
     mapping(address owner => mapping (address operator =>mapping (uint256 tokenId => uint256 amount))) private _operatorsCustomApprovals;
-    constructor() ERC1155("Jadeja") Ownable(msg.sender) {}
+    constructor() ERC1155("") Ownable(msg.sender) {}
 
     function setURI() public onlyOwner {
         _setURI("https://ipfs.io/ipfs/bafybeifizx6ng6re53lwnz32hzyt6rcivp4euemkhonykwrg4yzcipspaa/0.json");

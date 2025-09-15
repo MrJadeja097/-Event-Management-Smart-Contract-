@@ -1,34 +1,10 @@
-// SPDX-License-Identifier: MIT
-
-// Layout of the contract file:
-// version
-// imports
-// errors
-// interfaces, libraries, contract
-
-// Inside Contract:
-// Type declarations
-// State variables
-// Events
-// Modifiers
-// Functions
-
-// Layout of Functions:
-// constructor
-// receive function (if exists)
-// fallback function (if exists)
-// external
-// public
-// internal
-// private
-// view & pure functions
-
-import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
-//import {ERC1155Burnable} from "@openzeppelin/contracts/token/ERC1155/extensions/ERC1155Burnable.sol";
-
+//SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
+import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+
+contract EventManager is ERC1155 /*, ERC1155Burnable */ {
     ////////////////////////////////////
     /////                          /////
     /////      Custom Errors       /////
@@ -51,6 +27,9 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     error EventManager__StartTimeShouldBeAfter24Hours();
     error EventManager__AlreadyCancelled(uint256 evnetId);
     error EventManager__WithdrawFailed(address owner, uint256 amount);
+    error EventManager__EventDurationNotReachedToEnd(uint256 eventId);
+    error EventManager__EventNotEnded(uint256 eventId);
+    error EventManager__EventIsNotCompetitive(uint256 eventId);
 
     //////////////////////////////////////
     /////                            /////
@@ -60,7 +39,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     struct Event {
         string name;
         string description;
-        string folderUri;
+        string baseUri;
 
         uint256 startTime;
         uint256 duration;
@@ -111,10 +90,11 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
         GoldParticipation, // 2
         PlatinumParticipation, // 3
         Winner, // 4
-        RunnerUp , // 5
+        RunnerUp, // 5
         SecondRunnerUp, //6
         Customizable //7
     }
+
     ////////////////////////////////////
     /////                          /////
     /////      State Variables     /////
@@ -127,11 +107,9 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     uint256 private eventCounter = 1;
 
     mapping(address user => mapping(uint256 eventId => ParticipationType participationType)) private boughtTicketType;
-    // mapping(uint256 eventId => mapping(ParticipationType participationType => uint256 total)) private totalSold;
     mapping(uint256 eventId => address[] participants) private participants;
     mapping(address user => mapping(uint256 eventId => bool everParticipated)) private hasEverParticipated;
 
-    mapping(uint256 eventId => mapping(CertificateType => string uri)) private eventtokenUri;
     ////////////////////////////////////
     /////                          /////
     /////         modifiers        /////
@@ -176,7 +154,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     }
 
     modifier notEndedOrCancelled(uint256 eventId) {
-        if (events[eventId].state != EventStates(5) && events[eventId].state != EventStates(4)) {
+        if (events[eventId].state != EventStates.ENDED && events[eventId].state != EventStates.CANCELLED) {
             _;
         } else {
             revert EventManager__EventEnded(eventId);
@@ -188,7 +166,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     /////        Constructor       /////
     /////                          /////
     ////////////////////////////////////
-    constructor()  ERC1155("Event Managements")  {
+    constructor() ERC1155("No URI for now") {
         I_OWNER = _msgSender();
     }
 
@@ -205,7 +183,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
         }
     }
 
-    function addEvent(string memory _name, string memory _desc, string memory _folderUri, uint _startAfterTime, uint256 _duration, uint256 _category, uint256 _maxSilver, uint256 _maxGold, uint256 _maxPlatinum, uint256 _silverFee, uint256 _goldFee, uint256 _platinumFee) onlyAuthorized(msg.sender) external {
+    function addEvent(string memory _name, string memory _desc, string memory _baseUri, uint _startAfterTime, uint256 _duration, uint256 _category, uint256 _maxSilver, uint256 _maxGold, uint256 _maxPlatinum, uint256 _silverFee, uint256 _goldFee, uint256 _platinumFee) onlyAuthorized(msg.sender) external {
 
         if ((block.timestamp + (_startAfterTime * 1 hours)) < (block.timestamp + 24  hours)) {revert EventManager__StartTimeShouldBeAfter24Hours();}
 
@@ -214,7 +192,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
         newEvent.description = _desc;
         newEvent.duration = _duration * 1 hours;
         newEvent.startTime = block.timestamp + (_startAfterTime * 1 hours);
-        newEvent.folderUri = _folderUri;
+        newEvent.baseUri = _baseUri;
 
         newEvent.maxParticipation[ParticipationType(0)] = 0;
         newEvent.maxParticipation[ParticipationType(1)] = _maxSilver;
@@ -226,34 +204,61 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
         newEvent.participationFee[ParticipationType(3)] = _platinumFee * 1 ether;
 
         newEvent.category = EventCategories(_category);
-        newEvent.state = EventStates(1);
+        newEvent.state = EventStates.BOOKINGS;
 
-        _setURI(_folderUri);
-        _mint(I_OWNER, , amount, data);
+//        _setURI(_baseUri);
+        _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.SilverParticipation)), _maxSilver, "0x");
+        _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.GoldParticipation)), _maxGold, "0x");
+        _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.PlatinumParticipation)), _maxPlatinum, "0x");
+        if (EventCategories(_category) == EventCategories.Competitive) {
+            _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.Winner)), 1, "0x");
+            _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.RunnerUp)), 1, "0x");
+            _mint(I_OWNER, ((eventCounter * 100) + uint256(CertificateTypes.SecondRunnerUp)), 1, "0x");
+        }
         eventCounter++;
     }
 
     function startEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
-        if (events[id].state == EventStates(3)) {
+        if (events[id].state == EventStates.RUNNING) {
             revert EventManager__EventAlreadyStarted(id);
         }
         if (events[id].startTime > block.timestamp) {
             revert EventManager__StartTimeNotReached();
         }
-        events[id].state = EventStates(3);
+        events[id].state = EventStates.RUNNING;
     }
 
     function endEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
-        events[id].state = EventStates(5);
+        if (block.timestamp < (events[id].startTime + events[id].duration)) {
+            revert EventManager__EventDurationNotReachedToEnd(id);
+        }
+        events[id].state = EventStates.ENDED;
+        for (uint256 i = 0; i < participants[id].length; i++) {
+            if (uint256(boughtTicketType[participants[id][i]][id]) > 0) {
+                safeTransferFrom(I_OWNER, participants[id][i], ((id * 100) + uint256(boughtTicketType[participants[id][i]][id])), 1, "0x");
+            }
+        }
+    }
+
+    function announceWinners(uint256 eventId, address _winner, address _runnerUp, address _secondRunnerUp) external onlyAuthorized(msg.sender) {
+        if(events[eventId].category != EventCategories.Competitive){
+            revert EventManager__EventIsNotCompetitive(eventId);
+        }
+        if (events[eventId].state != EventStates.ENDED){
+            revert EventManager__EventNotEnded(eventId);
+        }
+        if (uint256(boughtTicketType[_winner][eventId]) > 0 && uint256(boughtTicketType[_runnerUp][eventId]) > 0 && uint256(boughtTicketType[_secondRunnerUp][eventId]) > 0) {
+            safeTransferFrom(I_OWNER, _winner, (eventId*100 + uint256(CertificateTypes.Winner)), 1, "0x");
+        }
     }
 
     function holdEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
-        events[id].state = EventStates(2);
+        events[id].state = EventStates.HOLD;
     }
 
     function resumeEvent(uint256 id) external onlyAuthorized(msg.sender) notEndedOrCancelled(id) {
-        if (events[id].state != EventStates(2)) {
-            events[id].state = EventStates(3);
+        if (events[id].state != EventStates.HOLD) {
+            events[id].state = EventStates.RUNNING;
         }
     }
 
@@ -337,8 +342,14 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
     /////      ERC-1155 Functions      /////
     /////                              /////
     ////////////////////////////////////////
+    function uri(uint256 tokenId) public view override returns (string memory) {
+        uint256 eventId = tokenId / 100;
+        return string.concat(events[eventId].baseUri, Strings.toString(tokenId), ".json");
+    }
 
-
+    function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal onlyAuthorized(msg.sender) override {
+        super._update(from, to, ids, values);
+    }
 
     ////////////////////////////////////
     /////                          /////
@@ -373,8 +384,7 @@ contract EventManager  is ERC1155 /*, ERC1155Burnable */ {
         return participants[eventId];
     }
 
-    function seeSold(uint256 eventId, uint256 participationType) external view returns (uint256)  {
-        // return totalSold[eventId][ParticipationType(participationType)];
+    function seeTotalSold(uint256 eventId, uint256 participationType) external view returns (uint256)  {
         return events[eventId].totalParticipation[ParticipationType(participationType)];
     }
 }
